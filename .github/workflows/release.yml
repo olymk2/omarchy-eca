@@ -112,9 +112,9 @@ jobs:
             omarchy plugin add https://github.com/${{ github.repository }}.git --enable
             ```
 
-            On first use the plugin automatically downloads and installs `bb` (Babashka)
-            and the `eca` server, showing progress in the widget. Nothing needs to be
-            pre-installed — the plugin manages its own runtime dependencies.
+            If `bb` (Babashka) or the `eca` server is missing, the widget lists the pinned,
+            SHA-256-verified versions and destinations and installs them only after you
+            confirm. Nothing is downloaded or run without that confirmation.
 
             ## Manual install / update
 

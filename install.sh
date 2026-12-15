@@ -66,11 +66,11 @@ bb_ok() {
 warn_if_no_bb() {
   if ! bb_ok; then
     echo "warning: babashka (bb) not found and bin/bb not present." >&2
-    echo "         The plugin downloads a pinned, checksum-verified bb on first use" >&2
-    echo "         (eca_setup.sh); or install babashka yourself." >&2
+    echo "         The widget offers to download a pinned, checksum-verified bb" >&2
+    echo "         once you confirm; or install babashka yourself." >&2
   fi
   if [[ ! -x "$src/bin/eca" ]]; then
-    echo "note: bin/eca not present — eca_setup.sh installs the pinned eca to ~/.local/bin on first run." >&2
+    echo "note: bin/eca not present — the widget offers to install the pinned eca to ~/.local/bin (you confirm first)." >&2
   fi
 }
 

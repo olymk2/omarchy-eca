@@ -37,8 +37,8 @@ directly, so you can chat with ECA from the bar without an editor.
 Requirements: Omarchy shell, plus `curl`, `unzip`, `tar` and `sha256sum` (all
 standard on Omarchy). Nothing else needs to be pre-installed: if `eca` is not
 already on your machine (`PATH`, the copy eca-emacs downloads, or the path set
-in the widget settings) the plugin installs the pinned release described under
-[Security](#security-and-supply-chain).
+in the widget settings) the plugin offers to install the pinned release
+described under [Security](#security-and-supply-chain), after you confirm.
 
 ### From git (the only way end users need)
 
@@ -47,10 +47,14 @@ omarchy plugin add https://github.com/<user>/omarchy-eca.git --enable
 ```
 
 Omarchy clones the repo, validates the manifest, and enables the bar widget.
-On first use the plugin downloads `bb` (Babashka) and the `eca` server to
-`~/.local/bin/` — the exact versions pinned in `pinned-versions.txt`, each
-verified against a SHA-256 committed in this repo — and shows progress in the
-widget status line.
+If `bb` (Babashka) or `eca` is missing, the widget shows a card listing exactly
+what it would install — name, version, destination under `~/.local/bin/` and
+source URL — and **waits for you to click Install**. Nothing is downloaded,
+executed or written until you do. The versions are pinned in
+`pinned-versions.txt`, each verified against a SHA-256 committed in this repo.
+Likewise, when a newer pinned `eca` is available for a copy the plugin
+installed, you are offered the update (current → new version, path, source) and
+it is only applied if you confirm.
 
 To update:
 
@@ -152,14 +156,18 @@ omarchy-shell eca status                # JSON
 ECA itself is configured as usual (`~/.config/eca/config.json`, `/login`); see
 the [ECA docs](https://eca.dev/config/introduction/).
 
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).
+
 ## Security and supply chain
 
 What the plugin does on your machine, so it can be reviewed:
 
 | Capability | Where | Scope |
 |---|---|---|
-| Downloads and runs binaries | `eca_setup.sh`, `eca_install.bb` | Only the exact versions in `pinned-versions.txt`, from fixed `github.com` release URLs over HTTPS. The archive's SHA-256 must equal the pinned digest **before** it is extracted or executed; a mismatch or missing pin aborts. No "latest" lookups, no GitHub API calls, no checksum fetched from the same release as the binary. |
-| Writes to `~/.local/bin` | `eca_setup.sh` | `bb` and `eca`, only when not already found. `eca_install.bb` only ever upgrades an `eca` that setup itself installed (marker `~/.cache/omarchy-eca/managed-eca`), never downgrades, and never touches one you installed. |
+| Downloads and runs binaries | `eca_setup.sh --install`, `eca_install.bb --apply` | **Only after you confirm** in the widget (the default `--check` modes are read-only: no network, no downloads, nothing written outside `~/.cache/omarchy-eca`). Only the exact versions in `pinned-versions.txt`, from fixed `github.com` release URLs over HTTPS. The archive's SHA-256 must equal the pinned digest **before** it is extracted or executed; a mismatch or missing pin aborts. No "latest" lookups, no GitHub API calls, no checksum fetched from the same release as the binary. |
+| Writes to `~/.local/bin` | `eca_setup.sh --install` | `bb` and `eca`, only when not already found and you confirmed. `eca_install.bb --apply` only ever upgrades an `eca` that setup itself installed (marker `~/.cache/omarchy-eca/managed-eca`), never downgrades, never touches one you installed, and only after you confirm. |
 | Spawns `eca server` | `eca_bridge.bb` | One per workspace, as your user, in that folder. It is the ECA agent: what it may do is governed by ECA's own config and the tool-approval prompts shown in the chat. |
 | Desktop notifications | `eca_notify.bb` | Speaks D-Bus directly; text is passed on stdin, never in argv or the environment, and is markup-escaped. |
 | Clipboard | `ChatView.qml` | `wl-copy`, text on stdin, only when you press a copy button. |

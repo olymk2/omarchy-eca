@@ -41,12 +41,26 @@ Item {
   // Two-phase startup:
   //   1. eca_setup.sh (bash, no dependencies) — ensures bb and eca are present.
   //      Streams JSON lines so the UI can show live download progress.
-  //      Runs once per session; takes <100ms when both binaries are already installed.
+  //      Read-only --check on load; downloads only after the user confirms (--install).
   //   2. eca_install.bb (bb) — background update check after setup completes.
-  //      Upgrades ~/.local/bin/eca to the version pinned in pinned-versions.txt
-  //      (SHA-256 verified), but only if setup installed it and it is older.
+  //      Read-only --check: reports whether the eca that setup installed is older
+  //      than the version pinned in pinned-versions.txt.  The upgrade itself
+  //      (--apply, SHA-256 verified) runs only after the user confirms.
   //
-  // ecaInstallStatus: "" | "checking" | "installing" | "ready" | "failed"
+  // Nothing is downloaded, executed or replaced without the user's consent:
+  // setup first runs in --check mode (read-only) and, if something is missing,
+  // reports a plan (what, version, destination, source) for the UI to confirm.
+  // Only confirmInstall() / applyUpdate() run the downloading modes.
+  //
+  // ecaInstallStatus: "" | "checking" | "needs-confirmation" | "declined"
+  //                   | "installing" | "ready" | "failed"
+  property var installPlan: []            // [{what, version, dest, url}] awaiting confirmation
+  property string setupMode: "--check"    // "--check" | "--install"
+  property var updatePlan: null           // {current, latest, path, url} when an upgrade is available
+  property bool updateBusy: false
+  property string updateError: ""
+  property bool _updateDismissed: false
+  property string updateMode: "--check"   // "--check" | "--apply"
   property string ecaInstallStatus: ""
   property string ecaInstallMessage: ""    // detail shown during checking/installing
   property string ecaInstallVersion: ""
@@ -61,9 +75,26 @@ Item {
   function runSetup() {
     if (_setupRun || setupProc.running) return
     _setupRun = true
+    setupMode = "--check"
     ecaInstallStatus = "checking"
     ecaInstallMessage = "Checking for ECA…"
     setupProc.running = true
+  }
+
+  // The user confirmed the plan shown in the UI: download, verify and install.
+  function confirmInstall() {
+    if (setupProc.running || ecaInstallStatus !== "needs-confirmation") return
+    setupMode = "--install"
+    ecaInstallError = ""
+    ecaInstallStatus = "installing"
+    ecaInstallMessage = "Installing…"
+    setupProc.running = true
+  }
+
+  function declineInstall() {
+    if (ecaInstallStatus !== "needs-confirmation") return
+    ecaInstallStatus = "declined"
+    _pendingWorkspace = ""
   }
 
   function retrySetup() {
@@ -73,6 +104,7 @@ Item {
     _setupDone = false
     ecaInstallStatus = ""
     ecaInstallError  = ""
+    installPlan = []
     runSetup()
   }
 
@@ -85,6 +117,11 @@ Item {
         case "checking":
           ecaInstallStatus  = "checking"
           ecaInstallMessage = "Checking for ECA…"
+          break
+        case "needs-install":
+          installPlan = data.items || []
+          ecaInstallStatus  = "needs-confirmation"
+          ecaInstallMessage = ""
           break
         case "downloading":
           ecaInstallStatus  = "installing"
@@ -123,16 +160,37 @@ Item {
   }
 
   function checkForUpdates() {
-    // Runs eca_install.bb in the background after setup to update eca if a
-    // newer release is available.  bb is guaranteed to exist at this point.
+    // Read-only: eca_install.bb --check only compares the installed eca with
+    // the version pinned in pinned-versions.txt.  No network, no changes.
     if (updateProc.running) return
+    updateMode = "--check"
     updateProc.running = true
   }
 
+  // The user confirmed the update shown in the UI.
+  function applyUpdate() {
+    if (updateProc.running || !updatePlan) return
+    updateMode = "--apply"
+    updateBusy = true
+    updateError = ""
+    updateProc.running = true
+  }
+
+  function dismissUpdate() {
+    _updateDismissed = true
+    updatePlan = null
+  }
+
   function handleUpdate(text) {
+    updateBusy = false
     try {
       var data = JSON.parse(String(text || "").trim() || "{}")
-      if (data.status === "updated") {
+      if (data.status === "available") {
+        if (!_updateDismissed) updatePlan = data
+      } else if (data.status === "failed") {
+        updateError = data.error || "Update failed"
+      } else if (data.status === "updated") {
+        updatePlan = null
         ecaInstallVersion = data.current || ""
         if (data.path && data.path !== "null" && ecaBinary === "") {
           ecaBinary = String(data.path)
@@ -357,12 +415,14 @@ Item {
     stateFile.setText(JSON.stringify({ recent: recent, currentWorkspace: currentWorkspace }, null, 2) + "\n")
   }
 
-  // Phase 1: bash bootstrap — streams JSON progress lines as it ensures
-  // bb and eca are installed.  No bb required; pure bash + curl + unzip.
+  // Phase 1: bash bootstrap — streams JSON progress lines.  In --check mode it
+  // only looks for bb and eca (and reports a plan if they are missing); in
+  // --install mode, started after user confirmation, it downloads the pinned
+  // versions and verifies their SHA-256.  No bb required; bash + curl + unzip.
   Process {
     id: setupProc
     // Use /usr/bin/env to find bash regardless of Quickshell's PATH.
-    command: ["/usr/bin/env", "bash", root.pluginDir + "/eca_setup.sh"]
+    command: ["/usr/bin/env", "bash", root.pluginDir + "/eca_setup.sh", root.setupMode]
     stdout: SplitParser {
       splitMarker: "\n"
       onRead: function(line) { root.handleSetupLine(line) }
@@ -388,10 +448,10 @@ Item {
     }
   }
 
-  // Phase 2: bb update checker — runs after setup confirms bb is present.
+  // Phase 2: bb update check (read-only) or, after confirmation, apply.
   Process {
     id: updateProc
-    command: root.bbCmd(root.installScriptPath)
+    command: root.bbCmd(root.installScriptPath, root.updateMode)
     stdout: StdioCollector { onStreamFinished: root.handleUpdate(text) }
   }
 

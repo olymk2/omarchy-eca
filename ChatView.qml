@@ -120,6 +120,14 @@ Item {
     return bits.join(" · ")
   }
 
+  readonly property bool setupNeedsRetry: !!service && (service.ecaInstallStatus === "failed"
+                                                         || service.ecaInstallStatus === "declined")
+
+  // Short, plain-text description of an install plan item for the consent card.
+  function planLine(item) {
+    return item.what + " " + item.version + "  →  " + item.dest
+  }
+
   function statusText() {
     if (!service) return "ECA service unavailable"
     // Show install / update progress before a session is active.
@@ -127,6 +135,8 @@ Item {
     if (!session || session.status === "stopped") {
       if (inst === "checking" || inst === "installing")
         return service.ecaInstallMessage || "Checking for ECA…"
+      if (inst === "needs-confirmation") return "ECA needs to be installed — confirm above"
+      if (inst === "declined") return "ECA is not installed — press ↻ to review the install again"
       if (inst === "failed")
         return "ECA setup failed — " + (service.ecaInstallError || "unknown error")
               + " · see ~/.cache/omarchy-eca/setup.log"
@@ -235,20 +245,20 @@ Item {
       }
 
       PanelActionButton {
-        visible: !!view.session || (view.service && view.service.ecaInstallStatus === "failed")
+        visible: !!view.session || view.setupNeedsRetry
         iconText: view.session && (view.session.status === "ready" || view.session.status === "starting") ? "󰓛"
-                  : (view.service && view.service.ecaInstallStatus === "failed") ? "󰑐" : "󰐊"
+                  : view.setupNeedsRetry ? "󰑐" : "󰐊"
         tooltipText: view.session && (view.session.status === "ready" || view.session.status === "starting")
           ? "Stop the ECA server for this workspace"
-          : (view.service && view.service.ecaInstallStatus === "failed")
-            ? "Retry ECA download" : "Start the ECA server"
-        foreground: (view.service && view.service.ecaInstallStatus === "failed") ? view.urgent : view.foreground
+          : view.setupNeedsRetry
+            ? "Review / retry the ECA install" : "Start the ECA server"
+        foreground: view.setupNeedsRetry ? view.urgent : view.foreground
         fontFamily: view.fontFamily
         onClicked: {
           var s = view.session
           if (s && (s.status === "ready" || s.status === "starting")) {
             s.stop()
-          } else if (view.service && view.service.ecaInstallStatus === "failed") {
+          } else if (view.setupNeedsRetry) {
             // Setup failed — retry the download rather than trying to start the session.
             view.service.retrySetup()
           } else if (view.service && view.service.currentWorkspace) {
@@ -391,6 +401,131 @@ Item {
       }
     }
 
+    // ---- install / update consent -----------------------------------------
+    // Nothing is downloaded, executed or replaced until the user confirms here.
+    Rectangle {
+      id: installCard
+      readonly property bool installing: !!view.service && view.service.ecaInstallStatus === "needs-confirmation"
+      readonly property bool updating: !!view.service && !installing && !!view.service.updatePlan
+                                       && view.service.ecaInstallStatus === "ready"
+      visible: (installing || updating) && view.picker === ""
+      Layout.fillWidth: true
+      implicitHeight: visible ? installCol.implicitHeight + Style.space(12) : 0
+      radius: Style.space(6)
+      color: view.faint
+      border.color: view.accent
+      border.width: 1
+
+      ColumnLayout {
+        id: installCol
+        anchors.fill: parent
+        anchors.margins: Style.space(6)
+        spacing: Style.space(6)
+
+        Text {
+          Layout.fillWidth: true
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: installCard.installing
+            ? "ECA needs these tools. Install them now?"
+            : (installCard.updating ? "A newer ECA is available. Update now?" : "")
+          color: view.foreground
+          font.family: view.fontFamily
+          font.pixelSize: Style.font.body
+        }
+
+        Repeater {
+          model: installCard.installing && view.service ? view.service.installPlan : []
+          ColumnLayout {
+            required property var modelData
+            Layout.fillWidth: true
+            spacing: 0
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              wrapMode: Text.WrapAnywhere
+              text: view.planLine(modelData)
+              color: view.foreground
+              font.family: view.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              wrapMode: Text.WrapAnywhere
+              text: "from " + modelData.url
+              color: view.dim
+              font.family: view.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+          }
+        }
+
+        ColumnLayout {
+          visible: installCard.updating
+          Layout.fillWidth: true
+          spacing: 0
+          Text {
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            text: installCard.updating
+              ? ("ECA " + view.service.updatePlan.current + "  →  " + view.service.updatePlan.latest
+                 + "  at  " + view.service.updatePlan.path)
+              : ""
+            color: view.foreground
+            font.family: view.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+          Text {
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            text: installCard.updating ? ("from " + (view.service.updatePlan.url || "")) : ""
+            color: view.dim
+            font.family: view.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        Text {
+          Layout.fillWidth: true
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: "Downloaded over HTTPS and checked against the SHA-256 pinned in this plugin before anything is extracted or run."
+          color: view.dim
+          font.family: view.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
+        Text {
+          visible: installCard.updating && !!view.service && view.service.updateError !== ""
+          Layout.fillWidth: true
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: view.service ? view.service.updateError : ""
+          color: view.urgent
+          font.family: view.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
+        RowLayout {
+          spacing: Style.space(6)
+          Chip {
+            text: installCard.installing ? "Install" : "Update"
+            highlighted: true
+            enabled: !(view.service && view.service.updateBusy)
+            onClicked: installCard.installing ? view.service.confirmInstall() : view.service.applyUpdate()
+          }
+          Chip {
+            text: installCard.installing ? "Not now" : "Later"
+            enabled: !(view.service && view.service.updateBusy)
+            onClicked: installCard.installing ? view.service.declineInstall() : view.service.dismissUpdate()
+          }
+        }
+      }
+    }
+
     // ---- question from the server -----------------------------------------
     Rectangle {
       visible: !!view.question && view.picker === ""
@@ -490,9 +625,10 @@ Item {
       // Retry button — shown when setup failed so the user can re-trigger the
       // download without restarting the shell.
       PanelActionButton {
-        visible: !!(view.service && view.service.ecaInstallStatus === "failed")
+        visible: !!(view.service && (view.service.ecaInstallStatus === "failed"
+                                     || view.service.ecaInstallStatus === "declined"))
         iconText: "󰑐"
-        tooltipText: "Retry ECA download"
+        tooltipText: "Review / retry ECA install"
         foreground: view.urgent
         fontFamily: view.fontFamily
         Layout.alignment: Qt.AlignVCenter

@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Bootstrap script for the omarchy-eca plugin.
 #
-# The plugin manages its own runtime dependencies — bb (Babashka) and the
-# eca server — as part of normal operation.  This script runs on every shell
-# start, ensuring both are present and the plugin can start working
-# immediately.  It is idempotent: when both binaries already exist it
-# completes in under 100 ms without any network access.
+# Usage:
+#   eca_setup.sh [--check]   (default) look for bb and eca.  NEVER downloads,
+#                            installs or executes anything it fetched: when
+#                            something is missing it only reports what would be
+#                            installed (version, destination, source) as a
+#                            "needs-install" step.
+#   eca_setup.sh --install   download the missing pinned binaries, verify their
+#                            SHA-256, and install them.  The plugin runs this
+#                            only after the user confirms the plan in the UI.
 #
 # Requires only: bash, curl, unzip, tar, sha256sum  (all standard on Arch/Omarchy).
 #
@@ -16,6 +20,7 @@
 # Streams one JSON line per step to stdout so the QML UI shows live progress:
 #
 #   {"step":"checking"}
+#   {"step":"needs-install","items":[{"what":"bb","version":"…","dest":"…","url":"…"}]}
 #   {"step":"downloading","what":"bb","message":"Downloading Babashka…"}
 #   {"step":"downloading","what":"eca","message":"Downloading ECA 0.161.2…"}
 #   {"step":"done","bb":"/home/…/.local/bin/bb",
@@ -25,6 +30,13 @@
 # Also appends to ~/.cache/omarchy-eca/setup.log.
 set -euo pipefail
 
+MODE="check"
+case "${1:-}" in
+  ""|--check) MODE="check" ;;
+  --install)  MODE="install" ;;
+  *) echo "usage: $0 [--check|--install]" >&2; exit 2 ;;
+esac
+
 PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PINS_FILE="$PLUGIN_DIR/pinned-versions.txt"
 INSTALL_DIR="$HOME/.local/bin"
@@ -32,7 +44,7 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-eca"
 LOG="$CACHE_DIR/setup.log"
 TMP_DIR="$CACHE_DIR/setup-tmp"
 
-mkdir -p "$INSTALL_DIR" "$CACHE_DIR"
+mkdir -p "$CACHE_DIR"
 chmod 700 "$CACHE_DIR" 2>/dev/null || true   # logs may contain workspace paths and server output
 
 # ── JSON helpers (pure bash — no python/jq required) ────────────────────────
@@ -150,6 +162,7 @@ install_bb() {
     "version" "$version" \
     "message" "Downloading Babashka ${version}…"
 
+  mkdir -p "$INSTALL_DIR"
   rm -rf "$TMP_DIR"; mkdir -p "$TMP_DIR"
   download "$url" "$TMP_DIR/bb.tar.gz"
   verify_sha256 "$TMP_DIR/bb.tar.gz" "$sha" "Babashka"
@@ -175,6 +188,7 @@ install_eca() {
     "version" "$version" \
     "message" "Downloading ECA ${version}…"
 
+  mkdir -p "$INSTALL_DIR"
   rm -rf "$TMP_DIR"; mkdir -p "$TMP_DIR"
   download "$url" "$TMP_DIR/eca.zip"
   verify_sha256 "$TMP_DIR/eca.zip" "$sha" "eca"
@@ -196,25 +210,58 @@ install_eca() {
   log "Installed eca $version → $INSTALL_DIR/eca"
 }
 
+# ── Install plan (shown to the user for confirmation) ───────────────────────
+
+plan_item() {   # plan_item what component platform dest url → JSON object (or die)
+  local what="$1" comp="$2" platform="$3" dest="$4" url="$5" pin version
+  pin=$(pin_lookup "$comp" "$platform") || die "No pinned $what for $platform in $PINS_FILE"
+  read -r version _ <<<"$pin"
+  url="${url//@VERSION@/$version}"
+  printf '{"what":%s,"version":%s,"dest":%s,"url":%s}' \
+    "$(json_str "$what")" "$(json_str "$version")" "$(json_str "$dest")" "$(json_str "$url")"
+}
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-log "=== eca_setup.sh starting (arch=$ARCH) ==="
+log "=== eca_setup.sh starting (mode=$MODE arch=$ARCH) ==="
 emit_step "checking"
 
 BB=$(find_bb)
-if [[ -z "$BB" ]]; then
-  install_bb
-  BB="$INSTALL_DIR/bb"
-else
-  log "bb: $BB ($(get_version "$BB"))"
-fi
-
 ECA=$(find_eca)
-if [[ -z "$ECA" ]]; then
-  install_eca
-  ECA="$INSTALL_DIR/eca"
-else
+
+if [[ "$MODE" == "check" ]]; then
+  items=()
+  if [[ -z "$BB" ]]; then
+    p=$(bb_platform)
+    items+=("$(plan_item "Babashka" bb "$p" "$INSTALL_DIR/bb" \
+      "https://github.com/babashka/babashka/releases/download/v@VERSION@/babashka-@VERSION@-${p}.tar.gz")")
+  fi
+  if [[ -z "$ECA" ]]; then
+    p=$(eca_platform)
+    items+=("$(plan_item "ECA" eca "$p" "$INSTALL_DIR/eca" \
+      "https://github.com/editor-code-assistant/eca/releases/download/@VERSION@/eca-native-${p}.zip")")
+  fi
+  if (( ${#items[@]} > 0 )); then
+    joined=$(IFS=,; printf '%s' "${items[*]}")
+    emit "{\"step\":\"needs-install\",\"items\":[${joined}]}"
+    log "=== needs install (awaiting user confirmation) ==="
+    exit 0
+  fi
+  log "bb: $BB ($(get_version "$BB"))"
   log "eca: $ECA ($(get_version "$ECA"))"
+else
+  if [[ -z "$BB" ]]; then
+    install_bb
+    BB="$INSTALL_DIR/bb"
+  else
+    log "bb: $BB ($(get_version "$BB"))"
+  fi
+  if [[ -z "$ECA" ]]; then
+    install_eca
+    ECA="$INSTALL_DIR/eca"
+  else
+    log "eca: $ECA ($(get_version "$ECA"))"
+  fi
 fi
 
 ECA_VERSION=$(get_version "$ECA")

@@ -1,6 +1,13 @@
 #!/usr/bin/env bb
-;; Upgrades the eca server binary that eca_setup.sh installed
-;; (~/.local/bin/eca) to the version pinned in pinned-versions.txt.
+;; Checks whether the eca server binary that eca_setup.sh installed
+;; (~/.local/bin/eca) is older than the version pinned in pinned-versions.txt,
+;; and — only when asked — upgrades it.
+;;
+;;   bb eca_install.bb [--check]   (default) report only.  Touches nothing,
+;;                                 makes no network request.
+;;   bb eca_install.bb --apply     download, verify and install the pinned
+;;                                 version.  The plugin runs this only after
+;;                                 the user confirms in the UI.
 ;;
 ;; SECURITY MODEL
 ;;   * Nothing is resolved from "latest".  The only version this script will
@@ -15,10 +22,9 @@
 ;;   * Never downgrades.
 ;;
 ;; Output — single JSON line:
-;;   {"status":"up-to-date"|"updated"|"failed"|"skipped",
+;;   {"status":"available"|"up-to-date"|"updated"|"failed"|"skipped",
 ;;    "current":"0.161.2", "latest":"0.178.0", "path":"…/eca", "error":"…"}
-;;
-;; Usage: bb eca_install.bb [--force]   (--force ignores the 24h failure backoff)
+;; "available" (check mode) means a newer pinned version can be installed.
 (ns eca-install
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -33,12 +39,11 @@
 (def bin-eca     (str (fs/path home ".local" "bin" "eca")))
 (def cache-dir   (str (fs/path (or (System/getenv "XDG_CACHE_HOME") (str home "/.cache")) "omarchy-eca")))
 (def log-file    (str (fs/path cache-dir "install.log")))
-(def fail-stamp  (str (fs/path cache-dir "last-eca-failure")))
 (def managed-marker (str (fs/path cache-dir "managed-eca")))
 (def tmp-zip     (str (fs/path cache-dir "eca-download.zip")))
 (def tmp-dir     (str (fs/path cache-dir "eca-extract")))
 
-(def force? (some #{"--force"} *command-line-args*))
+(def apply? (some #{"--apply"} *command-line-args*))
 
 ;; ---- logging ---------------------------------------------------------------
 
@@ -85,14 +90,6 @@
         (when (zero? (:exit r))
           (re-find #"\d+\.\d+\.\d+" (:out r))))
       (catch Exception _ nil))))
-
-;; ---- failure backoff -------------------------------------------------------
-
-(defn backoff? []
-  (and (not force?)
-       (fs/exists? fail-stamp)
-       (< (- (System/currentTimeMillis) (.lastModified (fs/file fail-stamp)))
-          (* 24 3600 1000))))
 
 ;; ---- download and verify ---------------------------------------------------
 
@@ -161,7 +158,7 @@
         pin     (some->> plat (read-pin "eca"))
         latest  (:version pin)
         current (current-version)]
-    (log! "eca_install.bb" (if force? "--force" "") "current=" (or current "none")
+    (log! "eca_install.bb" (if apply? "--apply" "--check") "current=" (or current "none")
           "pinned=" (or latest "none") "bin=" bin-eca)
     (cond
       (nil? pin)
@@ -179,19 +176,20 @@
       (not (semver> latest current))
       {:status "up-to-date" :current current :latest latest :path bin-eca}
 
-      (backoff?)
-      {:status "skipped" :current current :latest latest :path bin-eca
-       :error "Previous upgrade failed — retrying after 24h"}
+      ;; Check mode: report only.  Replacing a binary needs the user's consent.
+      (not apply?)
+      {:status "available" :current current :latest latest :path bin-eca
+       :platform plat
+       :url (str "https://github.com/editor-code-assistant/eca/releases/download/"
+                 latest "/eca-native-" plat ".zip")}
 
       :else
       (try
         (update-binary! plat pin)
-        (fs/delete-if-exists fail-stamp)
         {:status "updated" :current latest :latest latest :path bin-eca}
         (catch Exception e
           (log! "Update failed:" (ex-message e))
           (fs/delete-if-exists tmp-zip)
-          (spit fail-stamp "")
           {:status "failed" :current current :latest latest :error (ex-message e)})))))
 
 (when (= *file* (System/getProperty "babashka.file"))
