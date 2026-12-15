@@ -59,6 +59,23 @@ omarchy plugin update eca   # pulls latest code
 omarchy-restart-shell        # picks up the new QML
 ```
 
+### Uninstall
+
+```bash
+omarchy plugin remove editor-code-assistant.eca-omarchy --yes
+omarchy-restart-shell
+```
+
+This removes the plugin and its bar entry. Optional leftovers, safe to delete:
+
+```bash
+rm -rf ~/.cache/omarchy-eca ~/.local/state/omarchy-eca   # logs, marker, recent workspaces
+rm -f  ~/.local/bin/eca ~/.local/bin/bb                  # only if the plugin installed them and nothing else uses them
+```
+
+ECA's own data (`~/.config/eca`, `~/.cache/eca`, including chat history) is
+never touched by the plugin.
+
 ### Development only — `install.sh`
 
 `install.sh` is **not called by `omarchy plugin add`** — it is a convenience
